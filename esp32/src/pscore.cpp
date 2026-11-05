@@ -14,7 +14,7 @@ namespace ps {
 enum : uint32_t { MODE_USR = 0x10, MODE_FIQ = 0x11, MODE_IRQ = 0x12, MODE_SVC = 0x13, MODE_ABT = 0x17, MODE_UND = 0x1B, MODE_SYS = 0x1F };
 static const uint32_t INT_COM = 1u << 6, INT_T0 = 1u << 7, INT_T1 = 1u << 8, INT_RTC = 1u << 9, INT_T2 = 1u << 13;
 static const uint32_t FIQ_MASK = INT_COM | INT_T2;
-static const uint32_t LEVEL_MASK = 0x1F | (1u << 10) | (1u << 11);
+static const uint32_t LEVEL_MASK = 0x1F | (1u << 10);  // buttons, battery (dock IRQ-11 is latched on both edges)
 static const uint32_t TIMER_DIV[4] = {2, 32, 512, 2};
 static const uint32_t RTC_PAUSED_PERIOD = MAX_CLOCK / 4096;  // 1952 exactly
 
@@ -702,6 +702,7 @@ void PocketStation::hardReset(const DateTime& d) {
   memset(timers, 0, sizeof timers);
   clkMode = 0; sleeping = false;
   lcdMode = lcdCal = iopCtrl = 0; iopData = 0xFFFF; dacCtrl = dacData = battCtrl = irdaMode = comMode = comCtrl1 = comCtrl2 = 0;
+  comRx = 0; comTx = 0xFF; comStat1 = 0; comStat2 = 0; comRxFull = comArmed = comAck = false;
   masterTime = 0; audioPhase = 0; flashDirty = false; writeCount = 0; ramHash = 0;
   rtcInit(d);
   updateIrq();
@@ -888,6 +889,14 @@ uint32_t PocketStation::ioRead(uint32_t a) {
     case 0x0B800008: return rtcTime();
     case 0x0B80000C: return rtcDate();
     case 0x0C000000: return comMode;
+    // COM (memory card port to the PSX; see comByte())
+    case 0x0C000004: {  // bit0: byte received (cleared by reading COM_DATA), bit1: /SEL went high
+      uint32_t v = comStat1 | (comRxFull ? 1 : 0);
+      if (!v) comArmed = true;  // polled while empty = waiting for a byte
+      return v;
+    }
+    case 0x0C000008: comRxFull = false; return comRx;
+    case 0x0C000014: if (!comStat2) comArmed = true; return comStat2;
     case 0x0C000010: return comCtrl1;
     case 0x0C000018: return comCtrl2;
     case 0x0C800000: return irdaMode;
@@ -921,9 +930,10 @@ void PocketStation::ioWrite(uint32_t a, uint32_t v, uint32_t mask) {
     case 0x0B000004: if ((v & 1) && !(intLatch() & intMask)) { sleeping = true; cpu.stopRequested = true; } return;
     case 0x0B800000: rtc.mode = v & 15; return;
     case 0x0B800004: { int f = (rtc.mode >> 1) & 7; if (f < 7 && !rtc.adjusted) { rtcIncrement(f); rtc.adjusted = true; } return; }
-    case 0x0C000000: comMode = v; return;
+    case 0x0C000000: if (v & 2) comAck = true; comMode = v; return;
+    case 0x0C000008: comTx = v & 0xFF; return;
     case 0x0C000010: comCtrl1 = v; return;
-    case 0x0C000018: comCtrl2 = v; return;
+    case 0x0C000018: comCtrl2 = v; if (v & 1) comStat2 = 0; return;  // bit0: ack a received byte / arm
     case 0x0C800000: irdaMode = v; return;
     case 0x0D000000: lcdMode = v & 0xFF; return;
     case 0x0D000004: lcdCal = v; return;
@@ -1026,6 +1036,47 @@ void PocketStation::runMaster(uint64_t m) {
     }
   }
 }
+// ---------------- docking / memory card port ----------------
+// Plug into (or pull out of) a PSX memory card slot. INT_INPUT.11 senses the slot's power.
+void PocketStation::dock(bool on) {
+  if ((uint32_t)on == docked) return;
+  docked = on;
+  if (on) intInput |= 1u << 11; else intInput &= ~(1u << 11);
+  intHold |= 1u << 11;   // the kernel's IRQ-11 handler runs on insertion AND removal
+  updateIrq();
+}
+
+// Real-time interface (hardware bus front end):
+void PocketStation::comSelect() { comArmed = false; comStat1 = 0; pulse(INT_COM); }
+void PocketStation::comPut(uint8_t b) {
+  comRx = b; comStat2 = 1; comRxFull = true; comArmed = false; comAck = false;
+}
+void PocketStation::comDeselect() { comStat2 = 0; comArmed = false; comStat1 = 2; }
+
+// Run the CPU in small steps until `flag` is set (or the CPU sleeps / the budget runs out).
+bool PocketStation::runUntil(const bool& flag, uint32_t maxCycles) {
+  for (uint32_t n = 0; n < maxCycles && !flag;) {
+    if (sleeping) break;
+    uint32_t c = cpu.run(4); tick(c); n += c;
+  }
+  return flag;
+}
+
+// Lock-step helper (tests / emulator hosts): one byte of a transfer, same as the JS comByte().
+uint32_t PocketStation::comByte(uint8_t b, bool first, uint32_t maxCycles) {
+  if (first) comSelect();
+  uint32_t queued = (comMode & 1) ? comTx : 0xFF;
+  if (!runUntil(comArmed, maxCycles)) return queued;  // kernel isn't listening (e.g. final 47h byte)
+  uint32_t out = (comMode & 1) ? comTx : 0xFF;
+  comPut(b);
+  runUntil(comAck, maxCycles);
+  return out | (comAck ? 0x100 : 0);
+}
+void PocketStation::comEnd() {
+  comDeselect();
+  for (uint32_t n = 0; n < 4000 && !sleeping;) { uint32_t c = cpu.run(4); tick(c); n += c; }  // let the kernel wind down
+}
+
 void PocketStation::runMs(uint32_t ms) { runMaster((uint64_t)ms * MAX_CLOCK / 1000); }
 
 // ---------------- boot ----------------

@@ -117,6 +117,9 @@ class PocketStation {
   uint32_t clkMode;
   bool sleeping;
   uint32_t lcdMode, lcdCal, iopCtrl, iopData, dacCtrl, dacData, battCtrl, irdaMode, comMode, comCtrl1, comCtrl2;
+  // memory card port (COM). Not in save states: a resumed game always starts undocked.
+  uint32_t comRx, comTx, comStat1, comStat2;
+  bool comRxFull, comArmed, comAck;
   Rtc rtc;
   uint64_t masterTime;          // master clock ticks since reset (MAX_CLOCK per second)
   bool flashDirty;
@@ -140,6 +143,17 @@ class PocketStation {
   void hardReset(const DateTime& d);
   bool bootFile(int dirIndex, const DateTime& d);
   bool bootMenu(const DateTime& d);
+  // Memory card slot. dock() = slot power sensed. Real-time front ends use comSelect() on /SEL low,
+  // comPut() per received byte (the reply shifted out with it is comTx while comMode bit0 is set),
+  // read comAck to know the kernel pulled /ACK, and comDeselect() on /SEL high.
+  void dock(bool on);
+  void comSelect();
+  void comPut(uint8_t b);
+  void comDeselect();
+  bool runUntil(const bool& flag, uint32_t maxCycles);
+  // Lock-step version for tests and emulator hosts: returns the byte out, bit 8 = /ACK.
+  uint32_t comByte(uint8_t b, bool first = false, uint32_t maxCycles = 20000);
+  void comEnd();
   void syncClock(const DateTime& d);
   void setButtons(uint32_t mask);
   void runMs(uint32_t ms);             // run for real milliseconds of emulated time
