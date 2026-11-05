@@ -714,7 +714,11 @@ void PocketStation::rtcInit(const DateTime& d) {
   rtc.day = d.day; rtc.month = d.month; rtc.year = d.year % 100;
   rtc.mode = 0; rtc.phase = 0; rtc.adjusted = false;
 }
-static int daysIn(int mo, int y) { static const int d[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}; return (mo == 2 && y % 4 == 0) ? 29 : d[(mo - 1) % 12]; }
+static int daysIn(int mo, int y) {
+  static const int d[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+  if (mo < 1 || mo > 12) return 31;   // the cold-booted BIOS can leave month 0 (was an out-of-bounds read)
+  return (mo == 2 && y % 4 == 0) ? 29 : d[mo - 1];
+}
 void PocketStation::rtcIncrement(int f) {
   switch (f) {
     case 0: rtc.sec = (rtc.sec + 1) % 60; break;
