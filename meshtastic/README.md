@@ -40,7 +40,7 @@ Flashing replaces the Meshtastic app on the Cardputer with one built here. Setti
 2. Copy the modules in and pack your games (repeat this whenever a module or a card changes):
    ```bash
    mkdir -p ~/meshtastic-firmware/src/modules/optional
-   cd ~/"claude projects/WEB POCKETSTATION/web-pocketstation/meshtastic"
+   cd path/to/web-pocketstation/meshtastic      # the meshtastic folder of this project
    cp -r StreetPass PocketStation ~/meshtastic-firmware/src/modules/optional/
    python3 pack.py ~/meshtastic-firmware/src/modules/optional/PocketStation
    ```
