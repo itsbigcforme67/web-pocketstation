@@ -4,10 +4,13 @@ A PocketStation emulator that runs in a phone or desktop browser, written in pla
 
 **No BIOS and no games are included.** You load your own BIOS dump and memory cards; they are stored in your browser and never uploaded anywhere.
 
-There are two ways to use it:
+There are three ways to use it:
 
 * **As a website** (this repo publishes one with GitHub Pages; the address is in the repo's *About* box). Open it, tap **Choose BIOS file**, then **Import card or game file…**. Everything stays on that device.
-* **From your own Linux PC with PocketSync**, which serves the app to your phone and keeps its memory cards in sync with DuckStation. The rest of this README covers that.
+* **From your own Linux PC with PocketSync**, which serves the app to your phone and keeps its memory cards in sync with DuckStation. Most of this README covers that.
+* **Docked in a PlayStation emulator** (the PS1 link): the emulated PocketStation sits in the memory card slot of PCSX-ReARMed and answers the game itself, as the real one does. See [Docking and the PS1 link](#docking-and-the-ps1-link).
+
+The same emulator core also exists in C++ for small devices: `esp32/` (M5Stack CoreS3 handheld) and `meshtastic/` (a module for Meshtastic radios). Each folder has its own README.
 
 ```
  DuckStation ──writes──▶ memcards/*.mcd ◀──watches── PocketSync (on your PC) ──Wi-Fi/Tailscale──▶ phone browser
@@ -64,20 +67,57 @@ Install [Tailscale](https://tailscale.com) on the PC and the phone (free), then 
 
 With the retail J110 BIOS: Astro Fighter, Curling, Drop Zone, World Time (Pocket MuuMuu), FF8 Chocobo World, Tetris and Tic-Tac-Toe all boot and play. Sound, flash saves, resume from snapshot, and phone→PC write-back with conflict detection all work.
 
+## Docking and the PS1 link
+
+A real PocketStation is a memory card with a small computer in it. In the PlayStation's slot it is "docked": the PlayStation sends it bytes, and the PocketStation's own BIOS answers them. Saving, loading, copying a mini-game onto it and the PocketStation-only commands all work this way.
+
+The emulator does the same. `dock(true)` tells the BIOS it has been plugged in, and the memory card port (called COM in the hardware notes) passes one byte at a time to the BIOS and returns its reply. Nothing about the card protocol is faked: the 16 KB BIOS you supply does the answering. Both cores have this, the JavaScript one in `web/core/pocketstation.js` and the C++ one in `esp32/src/pscore.cpp`.
+
+The `link/` folder uses it to put the PocketStation in memory card slot 1 of the **PCSX-ReARMed** PlayStation emulator:
+
+```
+ PCSX-ReARMed (PlayStation) ── slot 1 ── hook ── link/retro.py ── link/pkbridge.mjs ── docked PocketStation
+```
+
+**Bring your own files.** You need your own PocketStation BIOS dump and your own PlayStation disc image. No BIOS, game, disc or save is included here, and none should be added.
+
+1. **Check the PocketStation side** (needs Python 3 and Node.js, no PlayStation emulator):
+   ```bash
+   python3 link/selftest.py path/to/J110.bin
+   ```
+   It should end with `all passed`.
+2. **Build the patched core.** PCSX-ReARMed needs one small change so that a memory card slot can be served by another program. It is in `link/pcsx_rearmed-sio-ext-hook.patch`:
+   ```bash
+   git clone --recursive https://github.com/libretro/pcsx_rearmed.git
+   cd pcsx_rearmed
+   git apply path/to/web-pocketstation/link/pcsx_rearmed-sio-ext-hook.patch
+   make -f Makefile.libretro -j4
+   ```
+   This makes `pcsx_rearmed_libretro.so`. The patch was made against PCSX-ReARMed commit `7b0e8f8`; if a newer version refuses it, `git checkout 7b0e8f8` and apply it again.
+3. **Run the bridge** with a game:
+   ```bash
+   python3 link/example.py --core path/to/pcsx_rearmed_libretro.so --disc path/to/game.cue \
+       --bios path/to/J110.bin --card path/to/card.mcd --frames 1800 --out link-out
+   ```
+   No window opens. It runs the game for 30 seconds of game time, then saves the PlayStation screen, the PocketStation screen and the memory card into `link-out/`, and prints how many memory card transfers the PocketStation answered. Leave `--card` out for a blank card.
+
+`link/retro.py` is a small Python front-end meant for scripts and tests (no window, no sound), not for playing. `link/README.md` explains how to drive it from your own script, how the hook and the bridge talk, and the limits (slot 1 only, Linux only so far, no infrared).
+
 ## Developer notes
 
 * `web/core/arm7.js`: ARM7TDMI interpreter (ARM + Thumb), no dependencies, runs in browsers and Node.
-* `web/core/pocketstation.js`: hardware (memory map, FLASH banking/programming, IRQ/FIQ, timers, RTC, LCD, DAC audio, sleep), plus `bootFile()` (direct launch via the kernel's own SWI 08h/09h) and `saveState()`/`loadState()`.
+* `web/core/pocketstation.js`: hardware (memory map, FLASH banking/programming, IRQ/FIQ, timers, RTC, LCD, DAC audio, sleep, docking and the memory card port), plus `bootFile()` (direct launch via the kernel's own SWI 08h/09h) and `saveState()`/`loadState()`.
 * `web/core/memcard.js`: memory card parsing, icons, and container formats.
-* `tests/`: Node scripts. Put `J110.bin` in `tests/` and your games in `../games`, then run e.g. `node tests/smoke.mjs` or `node tests/boot_game.mjs card.gme 1`.
+* `tests/`: Node scripts. Put `J110.bin` in `tests/` and your games in `../games`, then run e.g. `node tests/smoke.mjs` or `node tests/boot_game.mjs card.gme 1`. `node tests/com_read.mjs` docks the PocketStation and talks to it like a PlayStation.
+* `esp32/src/pscore.cpp`: the same core in C++. `esp32/test/` checks it against the JavaScript core.
+* `link/`: the PS1 link (see above). `docs/PUBLIC_RELEASE.md` lists what is published, under which licence, and what is kept out.
 
-The core is plain JS with no DOM dependencies, so it can also run several PocketStations at once (one object each). The planned ESP32 port can follow the same structure in C.
+The core is plain JS with no DOM dependencies, so it can also run several PocketStations at once (one object each).
 
 ## Roadmap ideas
 
 * Multiple PocketStations running at once, with push notifications (e.g. Chocobo World events, PocketStation alarms).
 * Infrared link between emulated PocketStations (Chocobo World multiplayer).
-* ESP32 handheld build (the core is about 1,500 lines and fits in an ESP32-S3's RAM).
 
 ## Publishing your own copy
 
@@ -87,10 +127,12 @@ To publish a change later: `git add -A && git commit -m "what changed" && bash p
 
 By hand: create an empty public repo, `git init -b main && git add -A && git commit -m "Initial public release" && git remote add origin <repo url> && git push -u origin main`, then `git push origin "$(git subtree split --prefix web main)":refs/heads/gh-pages --force`, and set *Settings → Pages → Deploy from a branch* to `gh-pages`, `/ (root)`.
 
-`.gitignore` keeps the BIOS, memory cards, game files and `esp32/data/config.json` (your Wi-Fi password) out of the repo. Do not add them.
+`.gitignore` keeps the BIOS, memory cards, game files, PlayStation disc images, save states and `esp32/data/config.json` (your Wi-Fi password) out of the repo. Do not add them.
 
 ## Licence
 
 Web PocketStation is free software under the **GNU General Public License, version 3 or later** (see `LICENSE`). It comes with no warranty. Hardware reference: the "Pocketstation" chapters of psx-spx.
+
+One file is different: `link/pcsx_rearmed-sio-ext-hook.patch` is a change to PCSX-ReARMed, which is under the GNU General Public License, version 2 or later, and the patch is offered under those terms. PCSX-ReARMed itself is not part of this repo.
 
 This is an unofficial fan project. It is not affiliated with, endorsed by or sponsored by Sony Interactive Entertainment. "PocketStation" and "PlayStation" are trademarks of their owner and are used here only to say what the emulator is compatible with.
