@@ -22,6 +22,18 @@ saves/
 bios/
 cards/
 
+# PlayStation disc images, emulator save states and built cores (used with link/):
+*.cue
+*.iso
+*.img
+*.chd
+*.pbp
+*.ecm
+*.state
+*.pk
+*.so
+link-out/
+
 # build output, editor files, local clutter
 .pio/
 .vscode/

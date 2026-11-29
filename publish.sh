@@ -20,11 +20,10 @@ if ! git rev-parse HEAD >/dev/null 2>&1; then
   FIRST=1
 fi
 # belt and braces on top of .gitignore: refuse to publish BIOS / game / save / personal files
-BAD="$(git ls-files | grep -Ei '\.(min|eep|srm|zip|bin|mcd|mcr|gme)$|(^|/)config\.json$' || true)"
+BAD="$(git ls-files | grep -Ei '\.(min|eep|srm|zip|bin|mcd|mcr|gme|mem|vgs|mcs|psx|cue|iso|img|chd|pbp|ecm|state|pk|so)$|(^|/)config\.json$' || true)"
 if [ -n "$BAD" ]; then echo "Refusing to publish these files (BIOS, games, saves or personal settings):"; echo "$BAD"; exit 1; fi
 if [ -n "${FIRST:-}" ]; then
-  git commit -q -m "Initial public release" -m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-Claude-Session: https://claude.ai/code/session_015HcAktbA59g7nGYTyi5b9s"
+  git commit -q -m "Initial public release"
 fi
 git branch -M main
 if [ -n "$(git status --porcelain)" ]; then echo "Note: there are uncommitted changes; only committed work is published."; fi
