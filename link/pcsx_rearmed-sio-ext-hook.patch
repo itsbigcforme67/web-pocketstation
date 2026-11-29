@@ -1,0 +1,83 @@
+PCSX-ReARMed: let a memory card slot be served by an external device
+
+Adds one exported table, retro_sio_ext_hook[2] (one entry per memory card
+slot), to libpcsxcore/sio.c. While an entry is set, every byte of a memory
+card transfer (the ones that start with 81h) on that slot is passed to the
+hook instead of the built-in card. Pads are not affected, and with both
+entries left at NULL the core behaves exactly as before.
+
+    typedef int (*sio_ext_hook_t)(int port, int byte, int first);
+
+    port    0 or 1 (memory card slot 1 or 2)
+    byte    the byte the PlayStation sent
+    first   1 for the 81h that starts a transfer, 0 for the bytes after it,
+            -1 when the PlayStation releases /SEL (byte is 0, return ignored)
+    return  the byte the device sends back, plus 100h if the device pulled
+            /ACK (it wants another byte). Without 100h the transfer ends.
+
+The name starts with retro_ so the libretro link script keeps it visible.
+
+Made against libretro/pcsx_rearmed commit 7b0e8f8 (2026-10-29).
+Apply from the top of a pcsx_rearmed checkout:
+
+    git apply pcsx_rearmed-sio-ext-hook.patch
+    make -f Makefile.libretro
+
+Licence: this patch changes libpcsxcore/sio.c, which is under the GNU
+General Public License, version 2 or (at your option) any later version.
+The patch is offered under the same terms.
+---
+diff --git a/libpcsxcore/sio.c b/libpcsxcore/sio.c
+index e25e729..ff84edb 100644
+--- a/libpcsxcore/sio.c
++++ b/libpcsxcore/sio.c
+@@ -91,6 +91,14 @@ static unsigned int padst;
+ char Mcd1Data[MCD_SIZE], Mcd2Data[MCD_SIZE];
+ 
+ unsigned char McdDisable[2];
++
++/* External memory-card-slot device (e.g. an emulated PocketStation).
++ * The hook gets the byte the PSX sent (first=1 for the 0x81 that starts a
++ * transaction, first=-1 when /SEL goes high) and returns the byte the device
++ * shifted back, with bit 8 set if the device pulled /ACK. */
++typedef int (*sio_ext_hook_t)(int port, int byte, int first);
++__attribute__((visibility("default"))) sio_ext_hook_t retro_sio_ext_hook[2];
++static int ext_active = -1;
+ unsigned char McdFlag[2];
+ 
+ // clk cycle byte
+@@ -106,6 +114,23 @@ void sioWrite8(unsigned char value) {
+ 	printf("%d:%03d sio write8    %04x %02x st=%d,%d\n", frame_counter,
+ 		(s32)(framec / (PSXCLK / 60 / 263.0f)), ctrl, value, padst, mcdst);
+ #endif
++	if (ext_active >= 0 || (value == 0x81 && padst == 0 && mcdst == 0 && retro_sio_ext_hook[port])) {
++		int r, first = ext_active < 0;
++		if (first) ext_active = port;
++		r = retro_sio_ext_hook[ext_active](ext_active, value, first);
++		buf[0] = r & 0xff;
++		parp = 0;
++		StatReg |= SWAPu16(RX_RDY);
++		if (r & 0x100) {
++			bufcount = 1;	/* like the built-in card: RX stays ready mid-transfer */
++			set_event(PSXINT_SIO, SIO_CYCLES);
++		} else {
++			bufcount = 0;
++			ext_active = -1;
++		}
++		return;
++	}
++
+ 	switch (padst) {
+ 		case 1:
+ 			if ((value & 0x40) == 0x40) {
+@@ -269,6 +294,10 @@ void sioWriteCtrl16(unsigned short value) {
+ #endif
+ 	if (value & CTRL_ACK) StatReg &= SWAPu16(~IRQ);
+ 	if ((value & CTRL_RESET) || !(value & CTRL_SEL)) {
++		int oport = (SWAPu16(CtrlReg) >> 13) & 1;
++		if (retro_sio_ext_hook[oport] && (SWAPu16(CtrlReg) & CTRL_SEL))
++			retro_sio_ext_hook[oport](oport, 0, -1);
++		ext_active = -1;
+ 		padst = 0; mcdst = 0; parp = 0;
+ 		StatReg = SWAPu16(TX_RDY | TX_EMPTY);
+ 		psxRegs.interrupt &= ~(1 << PSXINT_SIO);
